@@ -21,3 +21,16 @@ set(ENABLE_GLSLANG_BINARIES OFF)
 set(ENABLE_HLSL OFF)
 set(ENABLE_OPT OFF)
 add_subdirectory(glslang EXCLUDE_FROM_ALL)
+
+# QuickJS-ng (SceneScript support)
+add_library(qjs STATIC
+  quickjs/cutils.c
+  quickjs/libregexp.c
+  quickjs/libunicode.c
+  quickjs/quickjs.c
+  quickjs/xsum.c)
+target_compile_definitions(qjs PRIVATE _GNU_SOURCE)
+target_include_directories(qjs PUBLIC quickjs)
+target_compile_options(qjs PRIVATE -w)
+set_property(TARGET qjs PROPERTY POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(qjs PRIVATE m)
