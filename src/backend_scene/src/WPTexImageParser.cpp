@@ -117,7 +117,7 @@ void LoadHeader(fs::IBinaryStream& file, ImageHeader& header) {
 
     if (header.extraHeader["texb"].val >= 3) header.type = static_cast<ImageType>(file.ReadInt32());
     // TEXB0004 stores an additional int field after the image format
-    if (header.extraHeader["texb"].val >= 4) file.ReadInt32();
+    if (header.extraHeader["texb"].val >= 4) header.extraHeader["texb_mp4"].val = file.ReadInt32();
 }
 
 void SetHeaderPow2(ImageHeader& header, i32 mip_0_w, i32 mip_0_h) {
@@ -193,6 +193,7 @@ void WPTexImageParser::AddGeneratedImage(std::shared_ptr<Image> image) {
 }
 
 std::shared_ptr<Image> WPTexImageParser::Parse(const std::string& name) {
+    if (auto ov = FindOverride(name)) return ov;
     if (const auto it = m_generated_images.find(name); it != m_generated_images.end()) {
         return it->second;
     }
@@ -229,6 +230,16 @@ std::shared_ptr<Image> WPTexImageParser::Parse(const std::string& name) {
                       name.c_str());
         }
         return fallback;
+    }
+
+    if (img.header.extraHeader["texb"].val > 4) {
+        LOG_ERROR("unsupported tex container TEXB%04d: %s", img.header.extraHeader["texb"].val,
+                  name.c_str());
+        return nullptr;
+    }
+    if (img.header.extraHeader["texb_mp4"].val == 1) {
+        LOG_ERROR("mp4 tex not supported: %s", name.c_str());
+        return nullptr;
     }
 
     // image
@@ -337,6 +348,7 @@ std::shared_ptr<Image> WPTexImageParser::Parse(const std::string& name) {
 }
 
 ImageHeader WPTexImageParser::ParseHeader(const std::string& name) {
+    if (auto ov = FindOverride(name)) return ov->header;
     if (const auto it = m_generated_images.find(name); it != m_generated_images.end()) {
         return it->second->header;
     }

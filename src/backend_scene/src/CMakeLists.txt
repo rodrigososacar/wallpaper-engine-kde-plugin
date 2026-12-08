@@ -50,6 +50,8 @@ add_subdirectory(RenderGraph)
 
 add_library(
   ${PROJECT_NAME} STATIC
+  TextLayer.cpp
+  SceneScript.cpp
   WPJson.cpp
   WPPkgFs.cpp
   Type.cpp
@@ -85,7 +87,7 @@ set(InteralLib
 target_link_libraries(
   ${PROJECT_NAME}
   PUBLIC wpUtils
-  PRIVATE ${InteralLib} nlohmann_json ${LZ4_LIBRARIES} Freetype::Freetype
+  PRIVATE ${InteralLib} nlohmann_json qjs ${LZ4_LIBRARIES} Freetype::Freetype
           ${CMAKE_THREAD_LIBS_INIT} ${CMAKE_DL_LIBS})
 
 target_include_directories(${PROJECT_NAME} PUBLIC . Swapchain)

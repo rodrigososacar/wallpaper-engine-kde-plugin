@@ -1,3 +1,5 @@
+#include <cstdio>
+#include <cstdlib>
 #include <iostream>
 #include <set>
 #include <fstream>
@@ -31,10 +33,12 @@ extern "C" {
 void framebuffer_size_callback(GLFWwindow*, int width, int height) {}
 
 void mouse_button_callback(GLFWwindow* win, int button, int action, int mods) {
-    if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
-        UserData* data = static_cast<UserData*>(glfwGetWindowUserPointer(win));
-        // data->psw->setPropertyString(wallpaper::PROPERTY_SOURCE,
-    }
+    if (button != GLFW_MOUSE_BUTTON_LEFT) return;
+    UserData* data = static_cast<UserData*>(glfwGetWindowUserPointer(win));
+    double    x, y;
+    glfwGetCursorPos(win, &x, &y);
+    data->psw->mouseButton(x / data->width, y / data->height, action == GLFW_PRESS);
+    if (action == GLFW_RELEASE) data->psw->mouseClick((float)(x / data->width), (float)(y / data->height));
 }
 
 void cursor_position_callback(GLFWwindow* win, double xpos, double ypos) {
@@ -145,9 +149,21 @@ int main(int argc, char** argv) {
     bool       shot_sent   = false;
     bool       timed_out   = false;
 
+    // WESCENE_TEST_CLICK="x,y,seconds": simulate a left click (normalized coords)
+    double test_x = -1, test_y = -1, test_t = 0;
+    if (const char* tc = std::getenv("WESCENE_TEST_CLICK")) {
+        std::sscanf(tc, "%lf,%lf,%lf", &test_x, &test_y, &test_t);
+    }
     while (! glfwWindowShouldClose(window)) {
         glfwPollEvents();
         if (pinned) psw->mouseInput(pin_x, pin_y);
+        if (test_x >= 0 &&
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count() > test_t) {
+            psw->mouseButton(test_x, test_y, true);
+            psw->mouseButton(test_x, test_y, false);
+            psw->mouseClick((float)test_x, (float)test_y);
+            test_x = -1;
+        }
         if (shot_path.empty()) continue;
 
         const double elapsed =

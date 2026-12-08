@@ -39,6 +39,16 @@ struct WPMdl {
 
     // std::vector<Eigen::Matrix<float, 3, 4>> bones;
     std::shared_ptr<WPPuppet> puppet;
+
+    struct Attachment {
+        uint32_t        bone { 0 };
+        std::string     name;
+        Eigen::Affine3f transform { Eigen::Affine3f::Identity() };
+    };
+    std::vector<Attachment> attachments;
+
+    // attachment transform in model space using the bones' rest pose
+    bool AttachmentRestTransform(std::string_view name, Eigen::Affine3f& out) const;
     // combo
     // SKINNING = 1
     // BONECOUNT

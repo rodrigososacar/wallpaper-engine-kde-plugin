@@ -19,6 +19,39 @@
 
 using namespace wallpaper::vulkan;
 
+namespace
+{
+// Fallback for textures the renderer can't provide (e.g. unsupported render
+// targets such as _rt_shadowAtlas). Leaving the slot unbound makes the shader
+// sample undefined memory, which renders as colour noise. A 1x1 opaque white
+// texture is neutral for shadow/mask lookups.
+ImageSlotsRef CreateFallbackTex(const Device& device, const RenderingResources& rr) {
+    using namespace wallpaper;
+    Image image;
+    image.key                     = "_fallback_white_1x1";
+    image.header.width            = 1;
+    image.header.height           = 1;
+    image.header.mapWidth         = 1;
+    image.header.mapHeight        = 1;
+    image.header.format           = TextureFormat::RGBA8;
+    image.header.count            = 1;
+    image.header.sample.wrapS     = TextureWrap::CLAMP_TO_EDGE;
+    image.header.sample.wrapT     = TextureWrap::CLAMP_TO_EDGE;
+    image.slots.resize(1);
+    auto& slot  = image.slots[0];
+    slot.width  = 1;
+    slot.height = 1;
+    ImageData mip;
+    mip.width  = 1;
+    mip.height = 1;
+    mip.size   = 4;
+    mip.data   = ImageDataPtr(new uint8_t[4] { 255, 255, 255, 255 },
+                            [](uint8_t* d) { delete[] d; });
+    slot.mipmaps.push_back(std::move(mip));
+    return device.asset_cache().CreateTexShared(image, rr.screen_token, "");
+}
+} // namespace
+
 CustomShaderPass::CustomShaderPass(const Desc& desc) {
     m_desc.node        = desc.node;
     m_desc.textures    = desc.textures;
@@ -126,7 +159,12 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
 
         ImageSlotsRef img_slots;
         if (IsSpecTex(tex_name)) {
-            if (scene.renderTargets.count(tex_name) == 0) continue;
+            if (scene.renderTargets.count(tex_name) == 0) {
+                LOG_INFO("render target \"%s\" not available, using fallback",
+                         tex_name.c_str());
+                m_desc.vk_textures[i] = CreateFallbackTex(device, rr);
+                continue;
+            }
             auto& rt  = scene.renderTargets.at(tex_name);
             auto  opt = rr.rt_pool->Query(tex_name, ToTexKey(rt), ! rt.allowReuse);
             if (! opt.has_value()) continue;
@@ -147,6 +185,7 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
                     device.asset_cache().CreateTexShared(*image, rr.screen_token, scene.scene_id);
             } else if (! image) {
                 LOG_ERROR("parse tex \"%s\" failed", tex_name.c_str());
+                img_slots = CreateFallbackTex(device, rr);
             }
         }
         m_desc.vk_textures[i] = img_slots;
@@ -229,6 +268,13 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
         bool inputs_static = ! m_samples_video;
         for (auto& in_name : m_desc.textures) {
             if (in_name.empty()) continue;
+            // textures re-uploaded at runtime (text layers)
+            if (std::any_of(scene.dynamicTextures.begin(),
+                            scene.dynamicTextures.end(),
+                            [&](const auto& dt) { return dt->key == in_name; })) {
+                inputs_static = false;
+                break;
+            }
             if (IsSpecTex(in_name)) {
                 auto it = scene.rt_frame_static.find(in_name);
                 if (it == scene.rt_frame_static.end() || ! it->second) {
@@ -250,8 +296,10 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
 
     {
         auto& tex_name = m_desc.output;
-        assert(IsSpecTex(tex_name));
-        assert(scene.renderTargets.count(tex_name) > 0);
+        if (! IsSpecTex(tex_name) || scene.renderTargets.count(tex_name) == 0) {
+            LOG_ERROR("invalid render target output \"%s\"", tex_name.c_str());
+            return;
+        }
         auto& rt = scene.renderTargets.at(tex_name);
         // pin the output when caching so the pooled texture is never recycled
         // and keeps holding the cached result (in SHADER_READ_ONLY) across frames

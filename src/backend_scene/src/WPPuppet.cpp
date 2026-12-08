@@ -1,4 +1,5 @@
 #include "WPPuppet.hpp"
+#include <cassert>
 
 #include <cassert>
 #include <cmath>

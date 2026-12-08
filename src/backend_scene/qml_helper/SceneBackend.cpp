@@ -409,10 +409,20 @@ void SceneObject::centerPointer() {
 }
 
 void SceneObject::mousePressEvent(QMouseEvent* event) {
-    if (event->button() == Qt::LeftButton) m_mousePress = event->position();
+    if (event->button() == Qt::LeftButton) {
+        m_mousePress = event->position();
+        if (width() > 0 && height() > 0)
+            m_scene->mouseButton(event->position().x() / width(),
+                                 event->position().y() / height(),
+                                 true);
+    }
 }
 void SceneObject::mouseReleaseEvent(QMouseEvent* event) {
     if (event->button() != Qt::LeftButton) return;
+    if (width() > 0 && height() > 0)
+        m_scene->mouseButton(event->position().x() / width(),
+                             event->position().y() / height(),
+                             false);
     const auto press = std::exchange(m_mousePress, std::nullopt);
     if (! press || width() <= 0 || height() <= 0) return;
     const QPointF position = event->position();

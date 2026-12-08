@@ -11,6 +11,7 @@
 #include "Core/ArrayHelper.hpp"
 #include "Utils/AutoDeletor.hpp"
 #include "Utils/Hash.h"
+#include "Utils/Logging.h"
 #include "include/Vulkan/Parameters.hpp"
 #include "vvk/vulkan_wrapper.hpp"
 
@@ -555,6 +556,43 @@ ImageSlotsRef AssetCache::CreateTexShared(Image& image, ScreenToken who, std::st
     entry.slots = std::move(img_slots);
     entry.holders.insert(who);
     return entry.slots;
+}
+
+bool AssetCache::UpdateTex(Image& image, std::string_view ns) {
+    std::lock_guard<std::mutex> lk(m_mutex);
+    auto it = m_tex_map.find(std::string(ns) + '|' + image.key);
+    if (it == m_tex_map.end()) return false;
+    auto& img_slots = it->second.slots;
+    if (img_slots.slots.empty() || image.slots.empty()) return false;
+    auto& image_paras = img_slots.slots[0];
+    auto& image_slot  = image.slots[0];
+    if (! image_slot || image_slot.mipmaps.empty()) return false;
+    auto& mip = image_slot.mipmaps[0];
+    if ((u32)mip.width != image_paras.extent.width ||
+        (u32)mip.height != image_paras.extent.height || image_paras.mipmap_level != 1) {
+        LOG_ERROR("UpdateTex: size mismatch for %s", image.key.c_str());
+        return false;
+    }
+    if (! m_tex_cmd) allocateCmd();
+
+    VmaBufferParameters buf;
+    if (! CreateStagingBuffer(m_device.vma_allocator(), (u32)mip.size, buf))
+        return false;
+    {
+        void* v_data;
+        VVK_CHECK(buf.handle.MapMemory(&v_data));
+        memcpy(v_data, mip.data.get(), (usize)mip.size);
+        buf.handle.UnMapMemory();
+    }
+    std::lock_guard<std::mutex> qlk(m_device.queue_mutex());
+    // the texture may still be in use by the previous frame
+    VVK_CHECK_ACT(return false, m_device.handle().WaitIdle());
+    std::array<BufferParameters, 1> bufs { BufferParameters(buf) };
+    std::array<VkExtent3D, 1> exts { VkExtent3D { (u32)mip.width, (u32)mip.height, 1 } };
+    VVK_CHECK_ACT(return false,
+                  CopyImageData(bufs, exts, m_device.graphics_queue().handle, m_tex_cmd, image_paras));
+    VVK_CHECK_ACT(return false, m_device.handle().WaitIdle());
+    return true;
 }
 
 void TextureCache::allocateCmd() {

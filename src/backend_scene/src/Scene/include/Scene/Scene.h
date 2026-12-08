@@ -1,6 +1,9 @@
 #pragma once
 #include <atomic>
 #include <unordered_map>
+#include <atomic>
+#include <mutex>
+#include <memory>
 
 #include "SceneTexture.h"
 #include "SceneRenderTarget.h"
@@ -14,6 +17,26 @@ namespace wallpaper
 class ParticleSystem;
 class IShaderValueUpdater;
 class IImageParser;
+struct Image;
+struct SpriteControl;
+class Scene;
+
+// Texture whose pixels can change at runtime (e.g. text layers).
+struct DynamicTexture {
+    std::string            key;
+    std::shared_ptr<Image> image;
+    std::mutex             mutex;
+    std::atomic<bool>      dirty { false };
+};
+
+// Runs the wallpaper's SceneScript code.
+class ISceneScript {
+public:
+    virtual ~ISceneScript()                                   = default;
+    virtual void Update(Scene&, double frametime)             = 0;
+    virtual void MouseMove(float nx, float ny)                = 0;
+    virtual void MouseButton(float nx, float ny, bool pressed) = 0;
+};
 
 namespace fs
 {
@@ -55,6 +78,10 @@ public:
         std::shared_ptr<std::atomic_bool> playing;
     };
     std::vector<SoundClick> soundClicks;
+
+    std::vector<std::shared_ptr<DynamicTexture>>         dynamicTextures;
+    std::unordered_map<i32, std::shared_ptr<SpriteControl>> spriteControls;
+    std::unique_ptr<ISceneScript>                         script;
 
     std::string scene_id { "unknown_id" };
     // Keep mirror identity tied to the overrides used to parse this scene.

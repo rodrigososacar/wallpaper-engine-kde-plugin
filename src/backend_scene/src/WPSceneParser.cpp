@@ -1,4 +1,5 @@
 #include "WPSceneParser.hpp"
+#include <unordered_set>
 #include "WPJson.hpp"
 #include "WPSceneText.hpp"
 #include "WPUserProperties.hpp"
@@ -26,6 +27,9 @@
 #include "wpscene/WPParticleObject.h"
 #include "wpscene/WPSoundObject.h"
 #include "wpscene/WPLightObject.hpp"
+#include "TextLayer.hpp"
+#include "SceneScript.hpp"
+#include "Image.hpp"
 #include "wpscene/WPScene.h"
 
 #include "Fs/VFS.h"
@@ -80,6 +84,8 @@ struct SceneObject {
     const nlohmann::json&      json;
     i32                        id { 0 };
     i32                        parent_id { 0 };
+    // hidden itself or below a hidden parent
+    bool                       hidden { false };
     WPObjectVar                payload;
     std::shared_ptr<SceneNode> node;
     SceneObject*               parent { nullptr };
@@ -395,8 +401,13 @@ bool LoadMaterial(fs::VFS& vfs, const wpscene::WPMaterial& wpmat, Scene* pScene,
                 if (texh.isSprite) {
                     stex.isSprite   = texh.isSprite;
                     stex.spriteAnim = texh.spriteAnim;
+                    stex.spriteAnim.NewControl();
                 }
                 pScene->textures[name] = stex;
+            }
+            if (pScene->textures.at(name).isSprite && pNode != nullptr && i == 0) {
+                const auto& ctrl = pScene->textures.at(name).spriteAnim.Control();
+                if (ctrl) pScene->spriteControls[pNode->ID()] = ctrl;
             }
             if ((pScene->textures.at(name)).isSprite) {
                 material.hasSprite = true;
@@ -812,7 +823,10 @@ std::shared_ptr<SceneNode> ParseImageObj(ParseContext& context, wpscene::WPImage
                 fboMap["previous"] = inRT;
                 for (usize i = 0; i < wpeffobj.fbos.size(); i++) {
                     const auto& wpfbo  = wpeffobj.fbos.at(i);
-                    std::string rtname = wpfbo.name + "_" + effaddr;
+                    // newer effects name their fbos without the _rt_ prefix
+                    // (e.g. "blur_start_8"); keep render target names special
+                    std::string rtname = (IsSpecTex(wpfbo.name) ? "" : std::string(WE_SPEC_PREFIX)) +
+                                         wpfbo.name + "_" + effaddr;
                     if (wpimgobj.fullscreen) {
                         scene.renderTargets[rtname]      = { 2, 2, true };
                         scene.renderTargets[rtname].bind = {
@@ -1154,6 +1168,111 @@ std::shared_ptr<SceneNode> ParseLightObj(ParseContext& context, wpscene::WPLight
     return node;
 }
 
+struct PendingText {
+    i32                  id;
+    TextLayer::Desc      desc;
+    std::string          value;
+};
+
+// Text layers are rendered as image layers whose texture is generated at runtime.
+bool AddTextObject(SceneObject& object, std::vector<PendingText>& texts,
+                   const nlohmann::json& json, fs::VFS& vfs) {
+    wpscene::WPImageObject img;
+    GET_JSON_NAME_VALUE_NOWARN(json, "visible", img.visible);
+    if (! img.visible) return false;
+    GET_JSON_NAME_VALUE_NOWARN(json, "name", img.name);
+    GET_JSON_NAME_VALUE_NOWARN(json, "id", img.id);
+    if (json.contains("parent") && json.at("parent").is_number_integer())
+        img.parent = json.at("parent").get<int32_t>();
+    GET_JSON_NAME_VALUE_NOWARN(json, "origin", img.origin);
+    GET_JSON_NAME_VALUE_NOWARN(json, "scale", img.scale);
+    GET_JSON_NAME_VALUE_NOWARN(json, "angles", img.angles);
+    GET_JSON_NAME_VALUE_NOWARN(json, "parallaxDepth", img.parallaxDepth);
+    GET_JSON_NAME_VALUE_NOWARN(json, "color", img.color);
+    GET_JSON_NAME_VALUE_NOWARN(json, "alpha", img.alpha);
+    GET_JSON_NAME_VALUE_NOWARN(json, "brightness", img.brightness);
+    GET_JSON_NAME_VALUE_NOWARN(json, "colorBlendMode", img.colorBlendMode);
+
+    PendingText pt;
+    pt.id = img.id;
+    std::array<float, 2> box { 256.0f, 64.0f };
+    GET_JSON_NAME_VALUE_NOWARN(json, "size", box);
+    pt.desc.boxw = box[0];
+    pt.desc.boxh = box[1];
+    GET_JSON_NAME_VALUE_NOWARN(json, "pointsize", pt.desc.pointsize);
+    if (auto pad = json.find("padding"); pad != json.end()) {
+        if (pad->is_number()) pt.desc.padding = pad->get<i32>();
+        else if (pad->is_string()) pt.desc.padding = std::atoi(pad->get<std::string>().c_str());
+    }
+    GET_JSON_NAME_VALUE_NOWARN(json, "horizontalalign", pt.desc.halign);
+    GET_JSON_NAME_VALUE_NOWARN(json, "verticalalign", pt.desc.valign);
+    if (json.contains("text")) {
+        const auto& jt = json.at("text");
+        if (jt.is_string())
+            pt.value = jt.get<std::string>();
+        else if (jt.is_object() && jt.contains("value") && jt.at("value").is_string())
+            pt.value = jt.at("value").get<std::string>();
+    }
+    std::string font;
+    GET_JSON_NAME_VALUE_NOWARN(json, "font", font);
+    std::string font_data;
+    if (! font.empty() && ! sstart_with(font, "systemfont"))
+        font_data = fs::GetFileContent(vfs, "/assets/" + font);
+    if (font_data.empty()) {
+        if (! font.empty()) LOG_INFO("text font '%s' not found, using fallback", font.c_str());
+        font_data = fs::GetFileContent(vfs, "/assets/fonts/NotoSans-Regular.ttf");
+    }
+    pt.desc.font.assign(font_data.begin(), font_data.end());
+
+    for (int i = 0; i < 3; i++) pt.desc.color[i] = img.color[(usize)i];
+    img.color = { 1.0f, 1.0f, 1.0f };
+    img.size  = { pt.desc.boxw * 4.0f, pt.desc.boxh * 2.0f };
+    img.image = "__text__";
+    img.material.shader   = "genericimage2";
+    img.material.blending = "translucent";
+    img.material.textures = { "_text_layer_" + std::to_string(img.id) };
+
+    if (json.contains("effects")) {
+        for (const auto& jE : json.at("effects")) {
+            wpscene::WPImageEffect wpeff;
+            if (wpeff.FromJson(jE, vfs)) img.effects.push_back(std::move(wpeff));
+        }
+    }
+    texts.push_back(std::move(pt));
+    object.payload = std::move(img);
+    return true;
+}
+
+// collect the scripts attached to the top level properties of an object
+void CollectScripts(const nlohmann::json& json, const WPUserProperties& userProps,
+                    std::vector<ScriptLayerDesc>& out) {
+    ScriptLayerDesc desc;
+    for (auto it = json.begin(); it != json.end(); ++it) {
+        const auto& v = it.value();
+        if (! v.is_object() || ! v.contains("script") || ! v.at("script").is_string()) continue;
+        // audio driven scale and click sounds are handled natively
+        if (it.key() == "scale" && ParseSpectrum16Script(v, userProps)) continue;
+        if (it.key() == "visible" && ParseSoundClickScript(v)) continue;
+        ScriptLayerDesc::Prop p;
+        p.name   = it.key();
+        p.source = v.at("script").get<std::string>();
+        if (v.contains("scriptproperties")) p.scriptproperties = v.at("scriptproperties");
+        else p.scriptproperties = nlohmann::json::object();
+        if (v.contains("value")) p.value = v.at("value");
+        desc.props.push_back(std::move(p));
+    }
+    if (desc.props.empty()) return;
+    GET_JSON_NAME_VALUE_NOWARN(json, "id", desc.id);
+    GET_JSON_NAME_VALUE_NOWARN(json, "name", desc.name);
+    GET_JSON_NAME_VALUE_NOWARN(json, "origin", desc.origin);
+    GET_JSON_NAME_VALUE_NOWARN(json, "scale", desc.scale);
+    GET_JSON_NAME_VALUE_NOWARN(json, "angles", desc.angles);
+    GET_JSON_NAME_VALUE_NOWARN(json, "size", desc.size);
+    GET_JSON_NAME_VALUE_NOWARN(json, "alpha", desc.alpha);
+    GET_JSON_NAME_VALUE_NOWARN(json, "visible", desc.visible);
+    out.push_back(std::move(desc));
+}
+
 template<typename T>
 void ParseObjectPayload(SceneObject& object, fs::VFS& vfs) {
     T wpobj {};
@@ -1274,11 +1393,17 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
     const auto&              json_objects = json.at("objects");
     std::vector<SceneObject> objects;
     objects.reserve(json_objects.size());
+    std::vector<PendingText>     pending_texts;
+    std::vector<ScriptLayerDesc> script_layers;
     for (const auto& obj : json_objects) {
         auto& object = objects.emplace_back(obj);
         GET_JSON_NAME_VALUE_NOWARN(obj, "id", object.id);
         GET_JSON_NAME_VALUE_NOWARN(obj, "parent", object.parent_id);
-        if (obj.contains("image") && ! obj.at("image").is_null()) {
+        CollectScripts(obj, userProps, script_layers);
+        if (obj.contains("text") && ! obj.at("text").is_null() &&
+            (! obj.contains("image") || obj.at("image").is_null())) {
+            AddTextObject(object, pending_texts, obj, vfs);
+        } else if (obj.contains("image") && ! obj.at("image").is_null()) {
             ParseObjectPayload<wpscene::WPImageObject>(object, vfs);
         } else if (obj.contains("particle") && ! obj.at("particle").is_null()) {
             ParseObjectPayload<wpscene::WPParticleObject>(object, vfs);
@@ -1286,6 +1411,60 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
             ParseObjectPayload<wpscene::WPSoundObject>(object, vfs);
         } else if (obj.contains("light") && ! obj.at("light").is_null()) {
             ParseObjectPayload<wpscene::WPLightObject>(object, vfs);
+        }
+    }
+
+    // Wallpaper Engine hides every child of a hidden layer.
+    {
+        std::unordered_map<i32, SceneObject*> by_id;
+        for (auto& object : objects)
+            if (object.id != 0) by_id[object.id] = &object;
+        auto self_hidden = [](const SceneObject& object) {
+            if (auto* img = std::get_if<wpscene::WPImageObject>(&object.payload))
+                return ! img->visible;
+            bool visible { true };
+            GET_JSON_NAME_VALUE_NOWARN(object.json, "visible", visible);
+            return ! visible;
+        };
+        for (auto& object : objects) {
+            const SceneObject* cur = &object;
+            for (usize depth = 0; cur && depth <= objects.size(); depth++) {
+                if (self_hidden(*cur)) {
+                    object.hidden = true;
+                    break;
+                }
+                auto par = by_id.find(cur->parent_id);
+                cur      = (cur->parent_id != 0 && par != by_id.end()) ? par->second : nullptr;
+            }
+            if (object.hidden && cur != &object)
+                LOG_INFO("scene object id=%d hidden by a hidden parent", object.id);
+        }
+        for (auto& object : objects)
+            if (object.hidden) object.payload = std::monostate {};
+    }
+
+    // A layer attached to a puppet attachment point ("attachment") has its
+    // origin relative to that point (rest pose) inside the parent's space.
+    {
+        std::unordered_map<i32, SceneObject*> by_id;
+        for (auto& object : objects) by_id[object.id] = &object;
+        for (auto& object : objects) {
+            auto* img = std::get_if<wpscene::WPImageObject>(&object.payload);
+            if (! img || img->attachment.empty() || object.parent_id == 0) continue;
+            auto par = by_id.find(object.parent_id);
+            if (par == by_id.end()) continue;
+            auto* pimg = std::get_if<wpscene::WPImageObject>(&par->second->payload);
+            if (! pimg || pimg->puppet.empty()) continue;
+            WPMdl           pmdl;
+            Eigen::Affine3f at;
+            if (WPMdlParser::Parse(pimg->puppet, vfs, pmdl) &&
+                pmdl.AttachmentRestTransform(img->attachment, at)) {
+                Eigen::Vector3f o = at * Eigen::Vector3f(img->origin[0], img->origin[1], 0.0f);
+                img->origin[0]    = o.x();
+                img->origin[1]    = o.y();
+            } else {
+                LOG_ERROR("puppet attachment '%s' not found", img->attachment.c_str());
+            }
         }
     }
 
@@ -1328,6 +1507,51 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
     context.scene->scene_id        = scene_id;
     context.scene->user_props_json = userPropsOverride;
 
+    // text layers: generate their textures, now that positions are resolved
+    std::unordered_map<i32, std::shared_ptr<TextLayer>> text_layers;
+    for (auto& pt : pending_texts) {
+        wpscene::WPImageObject* img = nullptr;
+        for (auto& obj : objects) {
+            if (auto* p = std::get_if<wpscene::WPImageObject>(&obj.payload); p && p->id == pt.id)
+                img = p;
+        }
+        if (! img) continue;
+        // texture resolution follows the on-screen size of the layer
+        pt.desc.resolution =
+            std::clamp(std::max(std::abs(img->scale[0]), std::abs(img->scale[1])) * 1.5f, 0.2f, 1.0f);
+        auto tl = std::make_shared<TextLayer>(std::move(pt.desc));
+        if (! tl->valid()) continue;
+        auto dt   = std::make_shared<DynamicTexture>();
+        dt->key   = img->material.textures.at(0);
+        dt->image = tl->CreateImage(dt->key, pt.value);
+        tl->SetTexture(dt);
+        context.scene->imageParser->SetOverride(dt->key, dt->image);
+        context.scene->dynamicTextures.push_back(dt);
+        text_layers[pt.id] = tl;
+    }
+
+    // scripts: use resolved transforms, attach text layers
+    std::unordered_set<i32> scripted_ids;
+    for (auto& sl : script_layers) scripted_ids.insert(sl.id);
+    if (! script_layers.empty()) {
+        for (auto& sl : script_layers) {
+            for (auto& obj : objects) {
+                auto* p = std::get_if<wpscene::WPImageObject>(&obj.payload);
+                if (! p || p->id != sl.id) continue;
+                sl.origin = p->origin;
+                sl.scale  = p->scale;
+                sl.angles = p->angles;
+                if (text_layers.count(sl.id) == 0) sl.size = p->size;
+            }
+            if (text_layers.count(sl.id)) sl.text = text_layers.at(sl.id);
+        }
+        context.scene->script = std::make_unique<SceneScriptRuntime>(
+            std::move(script_layers),
+            vfs,
+            std::string(scene_id),
+            std::array<i32, 2> { context.ortho_w, context.ortho_h });
+    }
+
     WPShaderParser::InitGlslang();
     struct GlslangScope {
         ~GlslangScope() { WPShaderParser::FinalGlslang(); }
@@ -1335,6 +1559,7 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
 
     std::unordered_map<std::string, std::shared_ptr<std::atomic_bool>> soundLayers;
     for (auto& object : objects) {
+        if (object.hidden) continue;
         if (std::holds_alternative<std::monostate>(object.payload) &&
             object.json.contains("text")) {
             auto script = ParseTextScript(object.json.at("text"), userProps);
@@ -1396,6 +1621,11 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
                 },
             },
             object.payload);
+    }
+    // layers driven by scripts change at runtime
+    if (! scripted_ids.empty()) {
+        for (auto& object : objects)
+            if (object.node && scripted_ids.count(object.id)) object.node->SetScriptAnimated();
     }
     AttachObjectNodes(*context.scene->sceneGraph, objects);
     for (const auto& object : objects) {

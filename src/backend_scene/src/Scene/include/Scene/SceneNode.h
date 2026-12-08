@@ -51,12 +51,25 @@ public:
 
     const auto& Translate() const { return m_translate; }
     const auto& Rotation() const { return m_rotation; }
-    void        SetRotation(Eigen::Vector3f v) { m_rotation = v; }
-    void        SetTranslate(Eigen::Vector3f v) { m_translate = v; }
+    void        SetRotation(Eigen::Vector3f v) {
+        m_rotation = v;
+        MarkTransDirty();
+    }
+    void SetTranslate(Eigen::Vector3f v) {
+        m_translate = v;
+        MarkTransDirty();
+    }
+    const auto& Scale() const { return m_scale; }
+    void        SetScale(Eigen::Vector3f v) {
+        m_scale = v;
+        MarkTransDirty();
+    }
     void        SetAnimatedScale(float value) {
         m_scale.setConstant(value);
         m_animatedScale = true;
     }
+    // transform/alpha changed at runtime (e.g. by a SceneScript): never cache its passes
+    void SetScriptAnimated() { m_animatedScale = true; }
     bool AnimatedTransform() const { return m_animatedScale || m_animatedAncestor; }
 
     // update self modle trans (will update parent before)
@@ -78,7 +91,7 @@ private:
     // mark self and all children
     void MarkTransDirty();
 
-    i32         m_id { 0 };
+    i32         m_id { -1 };
     bool        m_offscreen { false };
     std::string m_name;
 

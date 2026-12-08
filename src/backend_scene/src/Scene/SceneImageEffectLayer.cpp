@@ -1,4 +1,5 @@
 #include "SceneImageEffectLayer.h"
+#include <cassert>
 #include "SceneNode.h"
 
 #include <cassert>

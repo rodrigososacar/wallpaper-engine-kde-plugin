@@ -1,4 +1,5 @@
 #include "SceneWallpaper.hpp"
+#include <mutex>
 #include "SceneWallpaperSurface.hpp"
 
 #include "Utils/Logging.h"
@@ -219,6 +220,10 @@ public:
     bool renderInited() const { return m_render->inited(); }
 
     void setMousePos(double x, double y) { m_mouse_pos.store(std::array { (float)x, (float)y }); }
+    void addMouseButton(double x, double y, bool pressed) {
+        std::lock_guard<std::mutex> lock(m_button_mutex);
+        m_buttons.push_back({ (float)x, (float)y, pressed });
+    }
 
 private:
     std::string buildMirrorKey() const {
@@ -337,6 +342,16 @@ private:
                 m_scene->paritileSys->UpdateMouseControlPoints(
                     mousePos, { m_scene->ortho[0], m_scene->ortho[1] });
             }
+            if (m_scene->script) {
+                auto pos = m_mouse_pos.load();
+                m_scene->script->MouseMove(pos[0], pos[1]);
+                {
+                    std::lock_guard<std::mutex> lock(m_button_mutex);
+                    for (auto& b : m_buttons) m_scene->script->MouseButton(b.x, b.y, b.pressed);
+                    m_buttons.clear();
+                }
+                m_scene->script->Update(*m_scene, m_scene->frameTime);
+            }
             m_scene->paritileSys->Emitt();
 
             m_render->drawFrame(*m_scene);
@@ -445,6 +460,13 @@ private:
     uint16_t    m_width { 0 };
     uint16_t    m_height { 0 };
 
+    struct Button {
+        float x, y;
+        bool  pressed;
+    };
+    std::mutex          m_button_mutex;
+    std::vector<Button> m_buttons;
+
     std::atomic<std::array<float, 2>> m_mouse_pos { std::array { (float)SCENE_POINTER_CENTER,
                                                                  (float)SCENE_POINTER_CENTER } };
 };
@@ -549,6 +571,11 @@ void SceneWallpaper::mouseClick(float x, float y) {
     msg->setFloat("x", x);
     msg->setFloat("y", y);
     msg->post();
+}
+
+void SceneWallpaper::mouseButton(double x, double y, bool pressed) {
+    m_main_handler->renderHandler()->setMousePos(x, y);
+    m_main_handler->renderHandler()->addMouseButton(x, y, pressed);
 }
 
 #define BASIC_TYPE(NAME, TYPENAME)                                                       \

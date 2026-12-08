@@ -453,13 +453,15 @@ bool WPMdlParser::Parse(std::string_view path, fs::VFS& vfs, WPMdl& mdl) try {
                 uint32_t num_attachments =
                     f.ReadUint16(); // number of attachments in the MDAT section
 
-                for (int i = 0; i < num_attachments; i++) {
-                    f.ReadUint16();                            // skip 2 bytes
-                    std::string attachment_name = f.ReadStr(); // attachment name
-                    int         bytesToRead     = mdat_attachment_data_byte_length;
-                    for (int j = 0; j < bytesToRead; j++) {
-                        f.ReadUint8();
+                for (uint32_t i = 0; i < num_attachments && remaining() > 0; i++) {
+                    WPMdl::Attachment att;
+                    att.bone = f.ReadUint16(); // bone index
+                    att.name = f.ReadStr();    // attachment name
+                    static_assert(mdat_attachment_data_byte_length == 16 * sizeof(float));
+                    for (auto col : att.transform.matrix().colwise()) {
+                        for (auto& x : col) x = f.ReadFloat();
                     }
+                    mdl.attachments.push_back(std::move(att));
                 }
             }
         }
@@ -485,8 +487,21 @@ bool WPMdlParser::Parse(std::string_view path, fs::VFS& vfs, WPMdl& mdl) try {
             for (auto& anim : anims) {
                 // there can be a variable number of 32-bit 0s between animations
                 anim.id = 0;
-                while (anim.id == 0 && remaining() >= 4) {
-                    anim.id = f.ReadInt32();
+                if (alt_mdl_format) {
+                    // the zero padding between animations is not always a
+                    // multiple of 4 bytes (e.g. 35 bytes in MDLA0006), skip it
+                    // byte by byte so the id is read aligned
+                    while (remaining() > 0) {
+                        if (f.ReadUint8() != 0) {
+                            f.SeekCur(-1);
+                            break;
+                        }
+                    }
+                    if (remaining() >= 4) anim.id = f.ReadInt32();
+                } else {
+                    while (anim.id == 0 && remaining() >= 4) {
+                        anim.id = f.ReadInt32();
+                    }
                 }
 
                 if (anim.id <= 0) {
@@ -624,4 +639,23 @@ void WPMdlParser::AddPuppetMatInfo(wpscene::WPMaterial& mat, const WPMdl& mdl) {
     mat.combos["SKINNING"]  = 1;
     mat.combos["BONECOUNT"] = (i32)mdl.puppet->bones.size();
     mat.use_puppet          = true;
+}
+
+bool WPMdl::AttachmentRestTransform(std::string_view name, Eigen::Affine3f& out) const {
+    if (! puppet) return false;
+    const auto& bones = puppet->bones;
+    for (const auto& att : attachments) {
+        if (att.name != name) continue;
+        if (att.bone >= bones.size()) return false;
+        std::vector<Eigen::Affine3f> combined(bones.size());
+        for (usize i = 0; i <= att.bone; i++) {
+            const auto& b = bones[i];
+            combined[i]   = (b.noParent() || b.parent >= i ? Eigen::Affine3f::Identity()
+                                                         : combined[b.parent]) *
+                          b.transform;
+        }
+        out = combined[att.bone] * att.transform;
+        return true;
+    }
+    return false;
 }

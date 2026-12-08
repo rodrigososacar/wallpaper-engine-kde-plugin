@@ -99,6 +99,8 @@ public:
     ~AssetCache();
 
     ImageSlotsRef CreateTexShared(Image&, ScreenToken, std::string_view ns);
+    // re-upload mip 0 of a texture created by CreateTexShared (same size)
+    bool          UpdateTex(Image&, std::string_view ns);
     void          ReleaseScreen(ScreenToken);
 
 private:

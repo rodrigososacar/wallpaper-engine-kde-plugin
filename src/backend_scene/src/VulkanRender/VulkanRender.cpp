@@ -1,4 +1,5 @@
 #include "VulkanRender.hpp"
+#include "Image.hpp"
 
 #include "Utils/Logging.h"
 #include "RenderGraph/RenderGraph.hpp"
@@ -419,6 +420,13 @@ void VulkanRender::Impl::drawFrame(Scene& scene) {
         return;
     }
     if (! (m_inited && m_pass_loaded)) return;
+
+    // upload changed dynamic textures (text layers)
+    for (auto& dt : scene.dynamicTextures) {
+        if (! dt->dirty.exchange(false)) continue;
+        std::lock_guard<std::mutex> lock(dt->mutex);
+        if (dt->image) device().asset_cache().UpdateTex(*dt->image, scene.scene_id);
+    }
 
     if (std::getenv("WP_VMA_LOG")) {
         static int s_vma_frame = 0;
